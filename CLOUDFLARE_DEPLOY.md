@@ -17,6 +17,8 @@ Clean product routes:
 - `/products/attars/ameer_al_oud_attar`
 
 Other clean page routes:
+- `/admin` (full secured administration dashboard, including dealers)
+- `/dealer` (direct URL only; deliberately omitted from public navigation)
 - `/cart`
 - `/orders`
 - `/account`
@@ -26,7 +28,6 @@ Other clean page routes:
 - `/custom-set`
 - `/perfume-card`
 
-The included `public/_redirects` file contains:
-`/* /index.html 200`
+The included `public/_redirects` file restores `/admin` from `admin.html`, redirects the retired `/admin/dealers` URL back to `/admin`, and sends other routes to the React application.
 
 This is required so refreshing a deep React route on Cloudflare Pages returns the React application instead of a 404.

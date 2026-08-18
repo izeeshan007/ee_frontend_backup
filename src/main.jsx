@@ -6,6 +6,7 @@ import ProductPage from './ProductPage';
 import JournalPage from './JournalPage';
 import OfferPopup from './OfferPopup';
 import HomeEnhancements from './HomeEnhancements';
+import DealerPage from './DealerPage';
 import './app.css';
 
 function backendUrl(){
@@ -45,12 +46,29 @@ function LegacyShell({active,page,onReady,productOnly=false,collectionOnly=false
       if(!ref.current) return;
       try{
         const r=await fetch('/legacy/legacy-body.html');
-        const markup=await r.text();
+        const markup=(await r.text())
+          .replace(/" onchange="applyFilters\(\)"><option value="">\s*$/,'')
+          .replace(
+            'id="season-filterAll Seasons</option>',
+            'id="season-filter" onchange="applyFilters()"><option value="">All Seasons</option>'
+          )
+          .replace(
+            "onclick=\"goToCategory('Attar')\"",
+            "onclick=\"window.eeNavigateCollection?.('Attar')\""
+          )
+          .replace(
+            'onclick="document.getElementById(\'filter-bar\').scrollIntoView({behavior:\'smooth\'})"',
+            'onclick="window.eeNavigateCollection?.(\'all\')"'
+          )
+          .replace(
+            '<th class="p-4">Price</th>',
+            '<th class="p-4">Quantity</th><th class="p-4">Price</th>'
+          );
         if(cancelled)return;
         ref.current.innerHTML=markup;
-        // The deployed logo asset is case-sensitive (`EE.webp`). Normalize the
+        // The deployed logo asset is case-sensitive (`ee.webp`). Normalize the
         // two legacy header/footer references before the old scripts render.
-        ref.current.querySelectorAll('img[src="/products/ee.webp"]').forEach(img=>{img.src='/products/EE.webp';});
+        ref.current.querySelectorAll('img[src="/products/ee.webp"]').forEach(img=>{img.src='/products/ee.webp';});
         const home=document.getElementById('page-home');
         if(home && !document.getElementById('ee-home-react-mount')){
           const mount=document.createElement('div');
@@ -81,17 +99,24 @@ function LegacyShell({active,page,onReady,productOnly=false,collectionOnly=false
           });
         }
         if(cancelled)return;
-        // Bridge old page switching into clean React paths.
+        // Keep a display-only page switch for React route changes. Calling the
+        // navigation wrapper here used to replace /products/... with `/` when
+        // opening an item from Cart or Wishlist.
         const legacySwitch=window.switchPage;
+        if(legacySwitch && !window.eeShowLegacyPage){
+          window.eeShowLegacyPage=(pageId)=>legacySwitch(pageId);
+        }
         if(legacySwitch && !hooked.current){
           let preserveInitialRoute=productOnly||collectionOnly;
-          const wrapped=function(pageId){
+          const wrapped=function(pageId,forceNavigate=false){
             const hash=location.hash||'';
             legacySwitch(pageId);
             const query=(pageId==='home' && hash.startsWith('#home?')) ? hash.slice('#home?'.length) : '';
-            // Preserve a direct product URL only for the first legacy
-            // home-shell mount; every later navigation must update the route.
-            if(!(preserveInitialRoute && pageId==='home')){
+            // Product, collection and journal routes all display the legacy
+            // home shell behind React. Legacy popstate listeners must not turn
+            // that display change into a navigation back to `/`.
+            const ownsHomeShell=/^\/(?:products|collections|journal|dealer)(?:\/|$)/i.test(location.pathname);
+            if(!((preserveInitialRoute||ownsHomeShell) && pageId==='home' && !forceNavigate)){
               const p=pagePath(pageId,query);
               history.replaceState({},'',p);
               window.dispatchEvent(new CustomEvent('ee:route',{detail:{path:p}}));
@@ -99,10 +124,10 @@ function LegacyShell({active,page,onReady,productOnly=false,collectionOnly=false
             preserveInitialRoute=false;
           };
           window.switchPage=wrapped;
-          window.eeNavigatePage=(pageId)=>wrapped(pageId);
+          window.eeNavigatePage=(pageId)=>wrapped(pageId,true);
           hooked.current=true;
         }
-        try{ window.switchPage?.(page||'home'); }catch{}
+        try{ window.eeShowLegacyPage?.(page||'home'); }catch{}
         if((page||'home')==='home' && !collectionOnly && !new URLSearchParams(location.search).get('collection')){
           document.getElementById('filter-bar')?.classList.add('ee-catalog-hidden');
           document.getElementById('collection-section')?.classList.add('ee-catalog-hidden');
@@ -117,7 +142,7 @@ function LegacyShell({active,page,onReady,productOnly=false,collectionOnly=false
             const search=document.getElementById('search-input');
             if(gender)gender.value=state.gender||'';
             if(search)search.value=state.search||'';
-            window.applyFilters?.();
+            safeLegacyApplyFilters();
           }
         }catch{}
         // Intercept legacy hash links so /cart, /about etc are real routes.
@@ -134,23 +159,34 @@ function LegacyShell({active,page,onReady,productOnly=false,collectionOnly=false
           },true);
           ref.current.dataset.eeNavBound='1';
         }
-        window.eeNavigateToProduct=(id)=>{
-          const p=window.EE?.findProduct?.(id);
-          if(p){ window.scrollTo(0,0); history.pushState({},'',productPath(p)); window.dispatchEvent(new CustomEvent('ee:route',{detail:{path:location.pathname}})); }
+        window.eeNavigateToProduct=(id,options={})=>{
+          const products=window.EE?.getProducts?.()||[];
+          const p=typeof id==='object' ? id : (
+            window.EE?.findProduct?.(id) ||
+            products.find(product=>String(product.name||'').toLowerCase()===String(options?.name||'').toLowerCase())
+          );
+          if(p){
+            const size=options?.size ? String(options.size) : '';
+            const path=productPath(p)+(size?`?size=${encodeURIComponent(size)}`:'');
+            window.__eePendingProductSelection={productId:String(p.id||p._id||id||''),size,cartIndex:options?.cartIndex??null,quantity:Math.max(1,Number(options?.quantity)||1)};
+            window.scrollTo(0,0);
+            history.pushState({},'',path);
+            window.dispatchEvent(new CustomEvent('ee:route',{detail:{path:location.pathname+location.search}}));
+          }
         };
         // Product cards in the legacy grid still called the old modal directly.
         // Route them through React so size images, the scent panel and page layout apply.
         if(window.openModal && !window.__eeProductModalBridge){
           window.openModal=(productOrId)=>{
             const product=typeof productOrId==='object' ? productOrId : window.EE?.findProduct?.(productOrId);
-            if(product) window.eeNavigateToProduct(product.id||product._id);
+            if(product) window.eeNavigateToProduct(product);
           };
           window.__eeProductModalBridge=true;
         }
         // Legacy collection links use pushState, so make their filter update immediate.
         const legacyCategory=window.goToCategory;
         if(legacyCategory && !window.__eeCategoryBridge){
-          window.goToCategory=(category)=>{const state={gender:document.getElementById('gender-filter')?.value||'',search:document.getElementById('search-input')?.value||''};history.pushState({},'',collectionPath(category,state));document.getElementById('filter-bar')?.classList.remove('ee-catalog-hidden');document.getElementById('collection-section')?.classList.remove('ee-catalog-hidden');window.setCategory?.(category,true); window.applyFilters?.(); window.scrollTo(0,0); window.dispatchEvent(new CustomEvent('ee:route',{detail:{path:location.pathname+location.search}}));};
+          window.goToCategory=(category)=>{const state={gender:document.getElementById('gender-filter')?.value||'',search:document.getElementById('search-input')?.value||''};history.pushState({},'',collectionPath(category,state));document.getElementById('filter-bar')?.classList.remove('ee-catalog-hidden');document.getElementById('collection-section')?.classList.remove('ee-catalog-hidden');window.setCategory?.(category,true); safeLegacyApplyFilters(); window.scrollTo(0,0); window.dispatchEvent(new CustomEvent('ee:route',{detail:{path:location.pathname+location.search}}));};
           window.__eeCategoryBridge=true;
         }
         window.eeNavigateCollection=(category='all')=>{
@@ -158,7 +194,8 @@ function LegacyShell({active,page,onReady,productOnly=false,collectionOnly=false
           history.pushState({},'',collectionPath(normalized,{}));
           document.getElementById('filter-bar')?.classList.remove('ee-catalog-hidden');
           document.getElementById('collection-section')?.classList.remove('ee-catalog-hidden');
-          window.setCategory?.(normalized,true); window.applyFilters?.(); window.scrollTo(0,0);
+          ['search-input','gender-filter','season-filter','time-filter','sort-filter'].forEach(id=>{const control=document.getElementById(id);if(control)control.value='';});
+          window.setCategory?.(normalized,true); safeLegacyApplyFilters(); window.scrollTo(0,0);
           window.dispatchEvent(new CustomEvent('ee:route',{detail:{path:location.pathname+location.search}}));
         };
         const profileButton=document.getElementById('nav-profile-btn');
@@ -167,7 +204,7 @@ function LegacyShell({active,page,onReady,productOnly=false,collectionOnly=false
           profileButton.dataset.eeProfileBound='1';
         }
         window.eeNavigateToJournal=(slug)=>{const path=journalPath(slug);history.pushState({},'',path);window.scrollTo(0,0);window.dispatchEvent(new CustomEvent('ee:route',{detail:{path}}));};
-        window.eeProductPath=(id)=>{const p=window.EE?.findProduct?.(id); return p?productPath(p):'/';};
+        window.eeProductPath=(id)=>{const p=typeof id==='object'?id:window.EE?.findProduct?.(id); return p?productPath(p):'/';};
         onReady?.();
       }catch(e){console.error('Legacy shell boot failed',e); onReady?.()}
     }
@@ -176,8 +213,8 @@ function LegacyShell({active,page,onReady,productOnly=false,collectionOnly=false
   },[]);
 
   useEffect(()=>{
-    if(active && window.switchPage){
-      try{ window.switchPage(page||'home'); }catch{}
+    if(active && window.eeShowLegacyPage){
+      try{ window.eeShowLegacyPage(page||'home'); }catch{}
       window.scrollTo(0,0);
     }
   },[active,page]);
@@ -185,9 +222,10 @@ function LegacyShell({active,page,onReady,productOnly=false,collectionOnly=false
 }
 
 function productFromRoute(path){
-  const m=path.match(/^\/products\/(perfumes|attars)\/([^/]+)\/?$/i);
+  const cleanPath=String(path||'').split('?')[0];
+  const m=cleanPath.match(/^\/products\/(perfumes|attars)\/([^/]+)\/?$/i);
   if(m) return {category:m[1].toLowerCase(),slug:decodeURIComponent(m[2])};
-  const old=path.match(/^\/product\/([^/]+)\/?$/i);
+  const old=cleanPath.match(/^\/product\/([^/]+)\/?$/i);
   if(old) return {legacyId:decodeURIComponent(old[1])};
   return null;
 }
@@ -227,6 +265,9 @@ function collectionPath(category='all',state={}){
   if(state.search)return `/collections/${kind}/${String(state.search).includes('oud')?'woody-oud':String(state.search).includes('musk')?'sweet-musky':'fresh-attars'}`;
   return `/collections/${kind}`;
 }
+function safeLegacyApplyFilters(){
+  try{window.applyFilters?.();}catch(e){console.warn('Legacy filters skipped until catalog controls are ready',e);}
+}
 
 function findProductByRoute(route){
   const list=window.EE?.getProducts?.()||[];
@@ -256,6 +297,8 @@ function App(){
   const product=route ? findProductByRoute(route) : null;
   const isProduct=!!route;
   const isJournal=!!journalSlug;
+  const cleanPath=location.pathname.replace(/\/+$/,'')||'/';
+  const isDealer=cleanPath==='/dealer';
   const page=pageFromLocation();
   const isCollection=page==='collection' && !isProduct;
 
@@ -269,12 +312,15 @@ function App(){
     window.dispatchEvent(new CustomEvent('ee:route',{detail:{path:'/'}}));
   };
   return <>
-    <LegacyShell active page={isProduct||isJournal?'home':(isCollection?'home':page)} collectionOnly={isCollection} productOnly={isProduct||isJournal} onReady={handleLegacyReady}/>
-    {!isProduct && !isJournal && !isCollection && legacyReady && document.getElementById('ee-home-react-mount') &&
+    <LegacyShell active={!isDealer} page={isProduct||isJournal?'home':(isCollection?'home':page)} collectionOnly={isCollection} productOnly={isProduct||isJournal||isDealer} onReady={handleLegacyReady}/>
+    {!isProduct && !isJournal && !isCollection && !isDealer && legacyReady && document.getElementById('ee-home-react-mount') &&
       createPortal(<HomeEnhancements/>,document.getElementById('ee-home-react-mount'))}
     {isProduct && (legacyReady ? <ProductPage product={product} route={route} onBack={navigateHome}/> : <div className="ee-loading"><div className="spinner"></div><p>Loading fragrance…</p></div>)}
     {isJournal && (legacyReady ? <JournalPage slug={journalSlug} onBack={navigateHome}/> : <div className="ee-loading"><div className="spinner"></div><p>Loading journal...</p></div>)}
-    <OfferPopup/>
+    {isDealer&&<DealerPage backendBase={backendUrl()} legacyReady={legacyReady}/>}
+    {!isDealer&&<OfferPopup/>}
   </>;
 }
-createRoot(document.getElementById('root')).render(<App/>);
+const rootElement=document.getElementById('root');
+const reactRoot=window.__eeReactRoot||(window.__eeReactRoot=createRoot(rootElement));
+reactRoot.render(<App/>);

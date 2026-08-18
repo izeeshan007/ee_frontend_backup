@@ -21,6 +21,11 @@ Other storefront pages also have clean paths:
 - `/custom-set`
 - `/perfume-card`
 
+Private operational routes:
+
+- `/admin` — original full admin dashboard, now including dealer management
+- `/dealer` — dealer sign-in and trade collection; intentionally not linked in public navigation
+
 Old hash-based links are still intercepted and converted to the clean routes.
 
 ## Product experience
